@@ -977,6 +977,14 @@ static int auth_edge (const n2n_auth_t *present, const n2n_auth_t *presented, n2
         // check if submitted public key is in list of allowed users
         HASH_FIND(hh, community->allowed_users, &presented->token, sizeof(n2n_private_public_key_t), user);
         if(user) {
+            // being an allowed user is not authority over someone else's edge: the presented public
+            // key must be the key this edge registered with, as the simple_id scheme above requires.
+            // Without this, any member of a multi-user community can re-register another member's
+            // MAC with its own valid credentials and take over that edge.
+            if(memcmp(present->token, presented->token, sizeof(n2n_private_public_key_t)) != 0) {
+                traceEvent(TRACE_INFO, "authentication failed: presented key does not own this edge");
+                return -1;
+            }
             if(answer) {
                 memcpy(answer, presented, sizeof(n2n_auth_t));
 
