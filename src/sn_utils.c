@@ -955,6 +955,7 @@ static int auth_edge (const n2n_auth_t *present, const n2n_auth_t *presented, n2
 
     sn_user_t *user = NULL;
 
+
     if(present->scheme == n2n_auth_none) {
         // n2n_auth_none scheme (set at supernode if cli option '-M')
         // if required, zero_token answer (not for NAK)
@@ -1090,6 +1091,7 @@ static int update_edge (n2n_sn_t *sss,
     macstr_t mac_buf;
     n2n_sock_str_t sockbuf;
     struct peer_info *scan, *iter, *tmp;
+    bool rename_by_ip = false;
     int ret;
 
     traceEvent(TRACE_DEBUG, "update_edge for %s [%s]",
@@ -1098,14 +1100,15 @@ static int update_edge (n2n_sn_t *sss,
 
     HASH_FIND_PEER(comm->edges, reg->edgeMac, scan);
 
-    // if unknown, make sure it is also not known by IP address
+    // if unknown, make sure it is also not known by IP address. The record found this way keeps
+    // its MAC address until authentication has succeeded: renaming it here would let anyone who
+    // knows the community name evict a registered edge by claiming its IP address with an unknown
+    // MAC, because a failed authentication below does not undo the rename.
     if(NULL == scan) {
         HASH_ITER(hh,comm->edges,iter,tmp) {
             if(iter->dev_addr.net_addr == reg->dev_addr.net_addr) {
                 scan = iter;
-                HASH_DEL(comm->edges, scan);
-                memcpy(scan->mac_addr, reg->edgeMac, sizeof(n2n_mac_t));
-                HASH_ADD_PEER(comm->edges, scan);
+                rename_by_ip = true;
                 break;
             }
         }
@@ -1152,6 +1155,12 @@ static int update_edge (n2n_sn_t *sss,
     } else {
         /* Known */
         if(auth_edge(&(scan->auth), &(reg->auth), answer_auth, comm) == 0) {
+            if(rename_by_ip) {
+                // authenticated: this edge really is changing its MAC address while keeping its IP
+                HASH_DEL(comm->edges, scan);
+                memcpy(scan->mac_addr, reg->edgeMac, sizeof(n2n_mac_t));
+                HASH_ADD_PEER(comm->edges, scan);
+            }
             if(!sock_equal(sender_sock, &(scan->sock))) {
                 scan->dev_addr.net_addr = reg->dev_addr.net_addr;
                 scan->dev_addr.net_bitlen = reg->dev_addr.net_bitlen;
