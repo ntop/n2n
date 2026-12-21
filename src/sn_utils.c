@@ -2702,13 +2702,14 @@ int run_sn_loop (n2n_sn_t *sss) {
                     if(conn->position == conn->expected) {
                         if(conn->position == sizeof(uint16_t)) {
                             // the prepended length has been read, preparing for the packet
-                            conn->expected += be16toh(*(uint16_t*)(conn->buffer));
-                            if(conn->expected > N2N_SN_PKTBUF_SIZE) {
+                            size_t frame_len = sizeof(uint16_t) + be16toh(*(uint16_t*)(conn->buffer));
+                            if(frame_len > N2N_SN_PKTBUF_SIZE) {
                                 traceEvent(TRACE_INFO, "closing tcp connection to [%s]", sock_to_cstr(sockbuf, (n2n_sock_t*)sender_sock));
                                 traceEvent(TRACE_DEBUG, "too many bytes in tcp packet expected");
                                 close_tcp_connection(sss, conn);
                                 continue;
                             }
+                            conn->expected = (uint16_t)frame_len;
                         } else {
                             // full packet read, handle it
                             process_udp(sss, &(conn->sock), conn->sock_len, conn->socket_fd,

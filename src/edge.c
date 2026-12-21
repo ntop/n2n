@@ -81,8 +81,7 @@ void send_query_peer (n2n_edge_t *eee, const n2n_mac_t dst_mac);
 int supernode_connect (n2n_edge_t *eee);
 int supernode_disconnect (n2n_edge_t *eee);
 int fetch_and_eventually_process_data (n2n_edge_t *eee, SOCKET sock,
-                                       uint8_t *pktbuf, uint16_t *expected, uint16_t *position,
-                                       time_t now);
+                                       uint8_t *pktbuf, time_t now);
 int resolve_check (n2n_resolve_parameter_t *param, uint8_t resolution_request, time_t now);
 
 /* ***************************************************** */
@@ -1009,8 +1008,6 @@ int main (int argc, char* argv[]) {
     struct timeval wait_time;     /*            timeout for sn answer */
     peer_info_t *scan, *scan_tmp; /*            supernode iteration */
 
-    uint16_t expected = sizeof(uint16_t);
-    uint16_t position = 0;
     uint8_t  pktbuf[N2N_SN_PKTBUF_SIZE + sizeof(uint16_t)]; /* buffer + prepended buffer length in case of tcp */
 
 
@@ -1228,8 +1225,8 @@ int main (int argc, char* argv[]) {
                 runlevel++;
                 traceEvent(TRACE_NORMAL, "received REGISTER_SUPER_ACK from supernode for IP address asignment");
                 // it should be from curr_sn, but we can't determine definitely here, so no details to output
-            } else if(last_action <= (now - BOOTSTRAP_TIMEOUT)) {
-                // timeout, so try next supernode
+            } else if((eee->sock < 0) || (last_action <= (now - BOOTSTRAP_TIMEOUT))) {
+                // timeout or disconnected, so try next supernode
                 if(eee->curr_sn->hh.next)
                     eee->curr_sn = eee->curr_sn->hh.next;
                 else
@@ -1260,17 +1257,20 @@ int main (int argc, char* argv[]) {
 
         // we usually wait for some answer, there however are exceptions when going back to a previous runlevel
         if(seek_answer) {
-            FD_ZERO(&socket_mask);
-            FD_SET(eee->sock, &socket_mask);
-            wait_time.tv_sec = BOOTSTRAP_TIMEOUT;
-            wait_time.tv_usec = 0;
+            if(eee->sock < 0) {
+                sleep(1);
+            } else {
+                FD_ZERO(&socket_mask);
+                FD_SET(eee->sock, &socket_mask);
+                wait_time.tv_sec = BOOTSTRAP_TIMEOUT;
+                wait_time.tv_usec = 0;
 
-            if(select(eee->sock + 1, &socket_mask, NULL, NULL, &wait_time) > 0) {
-                if(FD_ISSET(eee->sock, &socket_mask)) {
+                if(select(eee->sock + 1, &socket_mask, NULL, NULL, &wait_time) > 0) {
+                    if(FD_ISSET(eee->sock, &socket_mask)) {
 
-                    fetch_and_eventually_process_data (eee, eee->sock,
-                                                       pktbuf, &expected, &position,
-                                                       now);
+                        fetch_and_eventually_process_data (eee, eee->sock,
+                                                           pktbuf, now);
+                    }
                 }
             }
         }
