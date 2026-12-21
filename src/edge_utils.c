@@ -2501,7 +2501,11 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr *sender_sock, const SOC
                 }
 
                 memset(&ra, 0, sizeof(n2n_REGISTER_SUPER_ACK_t));
-                decode_REGISTER_SUPER_ACK(&ra, &cmn, udp_buf, &rem, &idx, tmpbuf);
+                memset(tmpbuf, 0, sizeof(tmpbuf));
+                if(decode_REGISTER_SUPER_ACK(&ra, &cmn, udp_buf, &rem, &idx, tmpbuf) < 0) {
+                    traceEvent(TRACE_DEBUG, "dropped REGISTER_SUPER_ACK due to decode error");
+                    return;
+                }
 
                 if(eee->conf.header_encryption == HEADER_ENCRYPTION_ENABLED) {
                     if(!find_peer_time_stamp_and_verify(eee, sn, ra.srcMac, stamp, TIME_STAMP_NO_JITTER)) {
@@ -2557,6 +2561,7 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr *sender_sock, const SOC
                     // REVISIT: best to be removed with 4.0
                     idx = 0;
                     rem = sizeof(payload->sock);
+                    memset(&payload_sock, 0, sizeof(payload_sock));
                     decode_sock_payload(&payload_sock, payload->sock, &rem, &idx);
 
                     sn = add_sn_to_list_by_mac_or_sock(&(eee->conf.supernodes), &payload_sock, payload->mac, &skip_add);

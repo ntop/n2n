@@ -360,6 +360,10 @@ int decode_sock_payload (n2n_sock_t * sock,
     uint8_t port_low = 0;
     uint8_t port_high = 0;
 
+    if(*rem < (sizeof(uint16_t) + sizeof(uint16_t) + IPV6_SIZE)) {
+        return 0;
+    }
+
     retval += decode_uint8(&(sock->family), base, rem, idx);
     ++(*idx); // skip blank
     --(*rem);
@@ -600,38 +604,54 @@ int decode_REGISTER_SUPER_ACK (n2n_REGISTER_SUPER_ACK_t *reg,
                                uint8_t *tmpbuf) {
 
     size_t retval = 0;
+    size_t rem0 = *rem;
+    size_t payload_len;
+
     memset(reg, 0, sizeof(n2n_REGISTER_SUPER_ACK_t));
 
-    retval += decode_cookie(&reg->cookie, base, rem, idx);
-    retval += decode_mac(reg->srcMac, base, rem, idx);
-    retval += decode_uint32(&(reg->dev_addr.net_addr), base, rem, idx);
-    retval += decode_uint8(&(reg->dev_addr.net_bitlen), base, rem, idx);
-    retval += decode_uint16(&(reg->lifetime), base, rem, idx);
+    decode_cookie(&reg->cookie, base, rem, idx);
+    decode_mac(reg->srcMac, base, rem, idx);
+    decode_uint32(&(reg->dev_addr.net_addr), base, rem, idx);
+    decode_uint8(&(reg->dev_addr.net_bitlen), base, rem, idx);
+    decode_uint16(&(reg->lifetime), base, rem, idx);
 
     /* Socket is mandatory in this message type */
-    retval += decode_sock(&(reg->sock), base, rem, idx);
+    decode_sock(&(reg->sock), base, rem, idx);
 
-    retval += decode_uint16(&(reg->auth.scheme), base, rem, idx);
-    retval += decode_uint16(&(reg->auth.token_size), base, rem, idx);
+    retval += sizeof(uint32_t) + N2N_MAC_SIZE + sizeof(uint32_t) + sizeof(uint8_t) + sizeof(uint16_t);
+    retval += 2 * sizeof(uint16_t) + ((reg->sock.family == AF_INET6) ? IPV6_SIZE : IPV4_SIZE);
+
+    decode_uint16(&(reg->auth.scheme), base, rem, idx);
+    decode_uint16(&(reg->auth.token_size), base, rem, idx);
     /* token_size is read from the wire; bound it to the fixed-size
      * destination field auth.token before copying. */
     if(reg->auth.token_size > N2N_AUTH_MAX_TOKEN_SIZE) {
         return -1;
     }
-    retval += decode_buf(reg->auth.token, reg->auth.token_size, base, rem, idx);
+    decode_buf(reg->auth.token, reg->auth.token_size, base, rem, idx);
+    retval += 2 * sizeof(uint16_t) + reg->auth.token_size;
 
     /* Following the edge socket are an array of backup supernodes. */
-    retval += decode_uint8(&(reg->num_sn), base, rem, idx);
+    decode_uint8(&(reg->num_sn), base, rem, idx);
+    payload_len = (size_t)reg->num_sn * REG_SUPER_ACK_PAYLOAD_ENTRY_SIZE;
     /* num_sn is read from the wire; bound the resulting payload to the
      * caller's fixed-size tmpbuf (REG_SUPER_ACK_PAYLOAD_SPACE bytes). */
-    if((size_t)reg->num_sn * REG_SUPER_ACK_PAYLOAD_ENTRY_SIZE > REG_SUPER_ACK_PAYLOAD_SPACE) {
+    if(payload_len > REG_SUPER_ACK_PAYLOAD_SPACE) {
         return -1;
     }
-    retval += decode_buf(tmpbuf, (reg->num_sn * REG_SUPER_ACK_PAYLOAD_ENTRY_SIZE), base, rem, idx);
+    decode_buf(tmpbuf, payload_len, base, rem, idx);
+    retval += sizeof(uint8_t) + payload_len;
 
-    retval += decode_uint32(&(reg->key_time), base, rem, idx);
+    decode_uint32(&(reg->key_time), base, rem, idx);
+    retval += sizeof(uint32_t);
 
-    return retval;
+    /* decode_* helpers silently skip fields when bytes are missing; only
+     * succeed if every field above consumed its full wire size. */
+    if((rem0 - *rem) != retval) {
+        return -1;
+    }
+
+    return (int)retval;
 }
 
 

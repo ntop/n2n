@@ -2238,7 +2238,11 @@ static int process_udp (n2n_sn_t * sss,
                 return -1;
             }
 
-            decode_REGISTER_SUPER_ACK(&ack, &cmn, udp_buf, &rem, &idx, dec_tmpbuf);
+            memset(dec_tmpbuf, 0, sizeof(dec_tmpbuf));
+            if(decode_REGISTER_SUPER_ACK(&ack, &cmn, udp_buf, &rem, &idx, dec_tmpbuf) < 0) {
+                traceEvent(TRACE_DEBUG, "dropped REGISTER_SUPER_ACK due to decode error");
+                return -1;
+            }
             orig_sender = &(ack.sock);
 
             if(comm->header_encryption == HEADER_ENCRYPTION_ENABLED) {
@@ -2272,14 +2276,17 @@ static int process_udp (n2n_sn_t * sss,
                     // REVISIT: best to be removed with 4.0
                     idx = 0;
                     rem = sizeof(payload->sock);
+                    memset(&payload_sock, 0, sizeof(payload_sock));
                     decode_sock_payload(&payload_sock, payload->sock, &rem, &idx);
 
                     tmp = add_sn_to_list_by_mac_or_sock(&(sss->federation->edges), &(payload_sock), payload->mac, &skip_add);
-                    // other supernodes communicate via standard udp socket
-                    tmp->socket_fd = sss->sock;
+                    if(tmp != NULL) {
+                        // other supernodes communicate via standard udp socket
+                        tmp->socket_fd = sss->sock;
 
-                    if(skip_add == SN_ADD_ADDED) {
-                        tmp->last_seen = now - LAST_SEEN_SN_NEW;
+                        if(skip_add == SN_ADD_ADDED) {
+                            tmp->last_seen = now - LAST_SEEN_SN_NEW;
+                        }
                     }
 
                     // shift to next payload entry
