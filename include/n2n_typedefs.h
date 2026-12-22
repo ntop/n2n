@@ -723,6 +723,8 @@ struct n2n_edge {
     /* Sockets */
     /* supernode socket is in        eee->curr_sn->sock (of type n2n_sock_t) */
     int                              sock;
+    uint16_t                         tcp_expected;                        /**< TCP bytes expected to read, incl. length prefix */
+    uint16_t                         tcp_position;                        /**< TCP bytes currently in buffer */
     int                              close_socket_counter;               /**< counter for close-event before re-opening */
     int                              udp_mgmt_sock;                      /**< socket for status info. */
 

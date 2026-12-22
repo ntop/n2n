@@ -280,6 +280,9 @@ int supernode_connect (n2n_edge_t *eee) {
     n2n_sock_t local_sock;
     n2n_sock_str_t sockbuf;
 
+    eee->tcp_expected = sizeof(uint16_t);
+    eee->tcp_position = 0;
+
     if((eee->conf.connect_tcp) && (eee->sock >= 0)) {
         closesocket(eee->sock);
         eee->sock = -1;
@@ -314,6 +317,7 @@ int supernode_connect (n2n_edge_t *eee) {
 #endif
             if((connect(eee->sock, (struct sockaddr*)&(sn_sock), sizeof(struct sockaddr)) < 0)
                && (errno != EINPROGRESS)) {
+                closesocket(eee->sock);
                 eee->sock = -1;
                 return -1;
             }
@@ -367,6 +371,8 @@ void supernode_disconnect (n2n_edge_t *eee) {
     if(!eee) {
         return;
     }
+    eee->tcp_expected = sizeof(uint16_t);
+    eee->tcp_position = 0;
     if(eee->sock >= 0) {
         closesocket(eee->sock);
         eee->sock = -1;
@@ -501,6 +507,8 @@ n2n_edge_t* edge_init (const n2n_edge_conf_t *conf, int *rv) {
     // on trying to close them (open_sockets does so for also being able to RE-open the sockets
     // if called in-between, see "Supernode not responding" in update_supernode_reg(...)
     eee->sock = -1;
+    eee->tcp_expected = sizeof(uint16_t);
+    eee->tcp_position = 0;
     eee->udp_mgmt_sock = -1;
 #ifndef SKIP_MULTICAST_PEERS_DISCOVERY
     eee->udp_multicast_sock = -1;
@@ -2493,7 +2501,11 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr *sender_sock, const SOC
                 }
 
                 memset(&ra, 0, sizeof(n2n_REGISTER_SUPER_ACK_t));
-                decode_REGISTER_SUPER_ACK(&ra, &cmn, udp_buf, &rem, &idx, tmpbuf);
+                memset(tmpbuf, 0, sizeof(tmpbuf));
+                if(decode_REGISTER_SUPER_ACK(&ra, &cmn, udp_buf, &rem, &idx, tmpbuf) < 0) {
+                    traceEvent(TRACE_DEBUG, "dropped REGISTER_SUPER_ACK due to decode error");
+                    return;
+                }
 
                 if(eee->conf.header_encryption == HEADER_ENCRYPTION_ENABLED) {
                     if(!find_peer_time_stamp_and_verify(eee, sn, ra.srcMac, stamp, TIME_STAMP_NO_JITTER)) {
@@ -2549,6 +2561,7 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr *sender_sock, const SOC
                     // REVISIT: best to be removed with 4.0
                     idx = 0;
                     rem = sizeof(payload->sock);
+                    memset(&payload_sock, 0, sizeof(payload_sock));
                     decode_sock_payload(&payload_sock, payload->sock, &rem, &idx);
 
                     sn = add_sn_to_list_by_mac_or_sock(&(eee->conf.supernodes), &payload_sock, payload->mac, &skip_add);
@@ -2775,8 +2788,7 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr *sender_sock, const SOC
 
 
 int fetch_and_eventually_process_data (n2n_edge_t *eee, SOCKET sock,
-                                       uint8_t *pktbuf, uint16_t *expected, uint16_t *position,
-                                       time_t now) {
+                                       uint8_t *pktbuf, time_t now) {
 
     ssize_t bread = 0;
 
@@ -2816,9 +2828,9 @@ int fetch_and_eventually_process_data (n2n_edge_t *eee, SOCKET sock,
     } else {
         // tcp
         bread = recvfrom(sock,
-                         (void *)(pktbuf + *position), *expected - *position, 0 /*flags*/,
+                         (void *)(pktbuf + eee->tcp_position), eee->tcp_expected - eee->tcp_position, 0 /*flags*/,
                         sender_sock, &ss_size);
-        if((bread <= 0) && (errno)) {
+        if(bread <= 0) {
             traceEvent(TRACE_ERROR, "recvfrom() failed %d errno %d (%s)", bread, errno, strerror(errno));
 #ifdef _WIN32
             traceEvent(TRACE_ERROR, "WSAGetLastError(): %u", WSAGetLastError());
@@ -2827,25 +2839,26 @@ int fetch_and_eventually_process_data (n2n_edge_t *eee, SOCKET sock,
             eee->sn_wait = 1;
             goto tcp_done;
         }
-        *position = *position + bread;
+        eee->tcp_position += bread;
 
-        if(*position == *expected) {
-            if(*position == sizeof(uint16_t)) {
+        if(eee->tcp_position == eee->tcp_expected) {
+            if(eee->tcp_position == sizeof(uint16_t)) {
                 // the prepended length has been read, preparing for the packet
-                *expected = *expected + be16toh(*(uint16_t*)(pktbuf));
-                if(*expected > N2N_PKT_BUF_SIZE) {
+                size_t frame_len = sizeof(uint16_t) + be16toh(*(uint16_t*)(pktbuf));
+                if(frame_len > N2N_PKT_BUF_SIZE) {
                     supernode_disconnect(eee);
                     eee->sn_wait = 1;
                     traceEvent(TRACE_DEBUG, "too many bytes expected");
                     goto tcp_done;
                 }
+                eee->tcp_expected = (uint16_t)frame_len;
             } else {
                 // full packet read, handle it
                 process_udp(eee, sender_sock, sock,
-                                 pktbuf + sizeof(uint16_t), *position - sizeof(uint16_t), now);
+                                 pktbuf + sizeof(uint16_t), eee->tcp_position - sizeof(uint16_t), now);
                 // reset, await new prepended length
-                *expected = sizeof(uint16_t);
-                *position = 0;
+                eee->tcp_expected = sizeof(uint16_t);
+                eee->tcp_position = 0;
             }
         }
     }
@@ -2884,8 +2897,6 @@ int run_edge_loop (n2n_edge_t *eee) {
     time_t last_purge_host = 0;
 #endif
 
-    uint16_t expected = sizeof(uint16_t);
-    uint16_t position = 0;
     uint8_t  pktbuf[N2N_PKT_BUF_SIZE + sizeof(uint16_t)]; /* buffer + prepended buffer length in case of tcp */
 
 #ifdef _WIN32
@@ -2952,29 +2963,16 @@ int run_edge_loop (n2n_edge_t *eee) {
             // external
             if((eee->sock >= 0) && FD_ISSET(eee->sock, &socket_mask)) {
                 if(0 != fetch_and_eventually_process_data(eee, eee->sock,
-                                                          pktbuf, &expected, &position,
-                                                          now)) {
+                                                          pktbuf, now)) {
                     *eee->keep_running = false;
                     break;
-                }
-                if(eee->conf.connect_tcp) {
-                    if((expected >= N2N_PKT_BUF_SIZE) || (position >= N2N_PKT_BUF_SIZE)) {
-                        // something went wrong, possibly even before
-                        // e.g. connection failure/closure in the middle of transmission (between len & data)
-                        supernode_disconnect(eee);
-                        eee->sn_wait = 1;
-
-                        expected = sizeof(uint16_t);
-                        position = 0;
-                    }
                 }
             }
 
 #ifndef SKIP_MULTICAST_PEERS_DISCOVERY
             if(FD_ISSET(eee->udp_multicast_sock, &socket_mask)) {
                 if(0 != fetch_and_eventually_process_data(eee, eee->udp_multicast_sock,
-                                                          pktbuf, &expected, &position,
-                                                          now)) {
+                                                          pktbuf, now)) {
                     *eee->keep_running = false;
                     break;
                 }

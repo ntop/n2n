@@ -2238,7 +2238,11 @@ static int process_udp (n2n_sn_t * sss,
                 return -1;
             }
 
-            decode_REGISTER_SUPER_ACK(&ack, &cmn, udp_buf, &rem, &idx, dec_tmpbuf);
+            memset(dec_tmpbuf, 0, sizeof(dec_tmpbuf));
+            if(decode_REGISTER_SUPER_ACK(&ack, &cmn, udp_buf, &rem, &idx, dec_tmpbuf) < 0) {
+                traceEvent(TRACE_DEBUG, "dropped REGISTER_SUPER_ACK due to decode error");
+                return -1;
+            }
             orig_sender = &(ack.sock);
 
             if(comm->header_encryption == HEADER_ENCRYPTION_ENABLED) {
@@ -2272,14 +2276,17 @@ static int process_udp (n2n_sn_t * sss,
                     // REVISIT: best to be removed with 4.0
                     idx = 0;
                     rem = sizeof(payload->sock);
+                    memset(&payload_sock, 0, sizeof(payload_sock));
                     decode_sock_payload(&payload_sock, payload->sock, &rem, &idx);
 
                     tmp = add_sn_to_list_by_mac_or_sock(&(sss->federation->edges), &(payload_sock), payload->mac, &skip_add);
-                    // other supernodes communicate via standard udp socket
-                    tmp->socket_fd = sss->sock;
+                    if(tmp != NULL) {
+                        // other supernodes communicate via standard udp socket
+                        tmp->socket_fd = sss->sock;
 
-                    if(skip_add == SN_ADD_ADDED) {
-                        tmp->last_seen = now - LAST_SEEN_SN_NEW;
+                        if(skip_add == SN_ADD_ADDED) {
+                            tmp->last_seen = now - LAST_SEEN_SN_NEW;
+                        }
                     }
 
                     // shift to next payload entry
@@ -2702,13 +2709,14 @@ int run_sn_loop (n2n_sn_t *sss) {
                     if(conn->position == conn->expected) {
                         if(conn->position == sizeof(uint16_t)) {
                             // the prepended length has been read, preparing for the packet
-                            conn->expected += be16toh(*(uint16_t*)(conn->buffer));
-                            if(conn->expected > N2N_SN_PKTBUF_SIZE) {
+                            size_t frame_len = sizeof(uint16_t) + be16toh(*(uint16_t*)(conn->buffer));
+                            if(frame_len > N2N_SN_PKTBUF_SIZE) {
                                 traceEvent(TRACE_INFO, "closing tcp connection to [%s]", sock_to_cstr(sockbuf, (n2n_sock_t*)sender_sock));
                                 traceEvent(TRACE_DEBUG, "too many bytes in tcp packet expected");
                                 close_tcp_connection(sss, conn);
                                 continue;
                             }
+                            conn->expected = (uint16_t)frame_len;
                         } else {
                             // full packet read, handle it
                             process_udp(sss, &(conn->sock), conn->sock_len, conn->socket_fd,
